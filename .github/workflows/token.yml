@@ -1,58 +1,37 @@
-# https://learn.microsoft.com/en-us/azure/aks/external-identity-provider-authentication-configure?tabs=use-kubelogin-plugin&pivots=github
-name: AKS Access with GitHub OIDC
+name: Download GitHub OIDC token
 on:
   workflow_dispatch:
+    inputs:
+      audience:
+        description: OIDC token audience
+        type: string
+        required: true
+        default: my-api
   push:
     branches: [main]
 
 permissions:
   id-token: write
-  contents: read
 
 jobs:
-  aks-access:
+  save-token:
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout code
-        uses: actions/checkout@v7
+      - name: Save GitHub OIDC token
+        env:
+          AUDIENCE: ${{ inputs.audience || 'my-api' }}
+        run: |
+          umask 077
+          curl --fail --silent --show-error --get \
+            -H "Authorization: Bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
+            --data-urlencode "audience=$AUDIENCE" "$ACTIONS_ID_TOKEN_REQUEST_URL" | \
+            jq -er '.value | strings | select(length > 0)' > oidc-token.txt
+          echo "::add-mask::$(cat oidc-token.txt)"
 
-      - name: Install kubectl
-        uses: azure/setup-kubectl@v5
+      - name: Upload token
+        uses: actions/upload-artifact@v7
         with:
-          version: 'latest'
-
-      - name: Get GitHub OIDC token
-        id: get_token
-        run: |
-          TOKEN=$(curl -H "Authorization: Bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
-            "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=my-api" | \
-            jq -r '.value')
-          echo "::add-mask::$TOKEN"
-          echo "oidc_token=$TOKEN" >> $GITHUB_OUTPUT
-
-      - name: Create kubeconfig with OIDC token
-        run: |
-          cat <<EOF > kubeconfig
-          apiVersion: v1
-          kind: Config
-          clusters:
-          - cluster:
-              certificate-authority-data: ${{ secrets.AKS_CA_DATA }}
-              server: ${{ secrets.AKS_SERVER_URL }}
-            name: aks-cluster
-          contexts:
-          - context:
-              cluster: aks-cluster
-              user: github-oidc-user
-            name: aks-context
-          current-context: aks-context
-          users:
-          - name: github-oidc-user
-            user:
-              token: ${{ steps.get_token.outputs.oidc_token }}
-          EOF
-
-      - name: List all pods in the cluster
-        run: |
-          export KUBECONFIG=./kubeconfig
-          kubectl get pods --all-namespaces
+          name: oidc-token
+          path: oidc-token.txt
+          retention-days: 1
+          if-no-files-found: error
